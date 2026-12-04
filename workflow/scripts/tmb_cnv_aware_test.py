@@ -143,6 +143,8 @@ class TestUnitUtils(unittest.TestCase):
             (700, "C", "T", "intron_variant", 0.2, both_callers),  # SNV with other consequence: not counted
             (800, "CA", "C", "frameshift_variant", 0.5, both_callers),  # germline-like AF: not counted
             (900, "C", "CA", "frameshift_variant", 0.2, "CALLERS=vardict"),  # one caller: not counted
+            # In the segment with baf 0.75: germline-like for the CN-aware mode only
+            (1100, "C", "T", "missense_variant", 0.25, both_callers),
         ]
         vcf = os.path.join(self.tempdir, "small.vcf.gz")
         with gzip.open(vcf, "wt") as f:
@@ -150,9 +152,10 @@ class TestUnitUtils(unittest.TestCase):
             for pos, ref, alt, consequence, af, callers in records:
                 info = f"AF={af};{callers};CSQ={alt}|{consequence}|GENE1|||"
                 f.write(f"chr1\t{pos}\t.\t{ref}\t{alt}\t.\tPASS\t{info}\tGT:DP:AD\t0/1:500:400,100\n")
-        cns = os.path.join(self.tempdir, "empty.loh.cns")
+        cns = os.path.join(self.tempdir, "small.loh.cns")
         with open(cns, "w") as f:
             f.write("chromosome\tstart\tend\tbaf\n")
+            f.write("chr1\t1000\t2000\t0.75\n")
         return vcf, cns
 
     def _run_small_vcf(self, artifacts="", filter_nr_observations=1, additional_tmb_corrections=None):
@@ -174,7 +177,7 @@ class TestUnitUtils(unittest.TestCase):
         sections = {}
         current = "Number of variants:"
         for line in lines:
-            if line.startswith(("Synonymous SNVs:", "INDELs:")):
+            if line.startswith(("Synonymous SNVs:", "INDELs:", "Germline excluded (CN-aware):")):
                 current = line.split("\t")[0]
             elif line.startswith("chr"):
                 sections.setdefault(current, []).append(int(line.split("\t")[1]))
@@ -197,6 +200,49 @@ class TestUnitUtils(unittest.TestCase):
         self.assertEqual(counts["TMB incl. synonymous SNVs:"], "3.0")
         self.assertEqual(counts["TMB incl. INDELs:"], "2.0")
         self.assertEqual(counts["TMB incl. synonymous SNVs and INDELs:"], "4.0")
+
+    def test_tmb_germline_modes(self):
+        counts, sections = self._run_small_vcf()
+        # Fixed window: the AF 0.25 SNV in the baf 0.75 segment is counted, the AF 0.5 INDEL is not
+        self.assertEqual(counts["Number of variants (germline fixed window):"], "2")
+        self.assertEqual(counts["Number of variants incl. INDELs (germline fixed window):"], "3")
+        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs (germline fixed window):"], "5")
+        # No germline AF filter: both are counted
+        self.assertEqual(counts["Number of variants (no germline AF filter):"], "2")
+        self.assertEqual(counts["Number of variants incl. INDELs (no germline AF filter):"], "4")
+        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs (no germline AF filter):"], "6")
+        # Corrections default to those of the CN-aware counts (0 and 1.0 for SNVs here, 0 and 1.0 for the others)
+        self.assertEqual(counts["TMB (germline fixed window):"], "2.0")
+        self.assertEqual(counts["TMB incl. INDELs (no germline AF filter):"], "4.0")
+        # Variants left out only by the CN-aware germline check are listed with category and segment baf
+        self.assertEqual(counts["Germline excluded (CN-aware):"], "2")
+        self.assertEqual(sections["Germline excluded (CN-aware):"], [800, 1100])
+
+    def test_tmb_germline_mode_corrections(self):
+        counts, _ = self._run_small_vcf(additional_tmb_corrections={
+            "snvs_no_germline_af_filter": (1.0, 2.0),
+            "incl_indels_fixed_window": (None, 0.5),  # germline offset falls back to the CN-aware count's
+        })
+        self.assertEqual(counts["TMB (no germline AF filter):"], "2.0")
+        self.assertEqual(counts["TMB incl. INDELs (germline fixed window):"], "1.5")
+        self.assertEqual(counts["TMB:"], "1.0")
+
+    def test_germline_excluded_columns(self):
+        from tmb_cnv_aware import tmb
+
+        vcf, cns = self._write_small_vcf()
+        out_path = os.path.join(self.tempdir, "small.columns.TMB.txt")
+        with open(out_path, "w") as out_tmb:
+            tmb(
+                vcf, "", "", out_tmb, "", 1, [], self.dp_limit, self.vd_limit,
+                self.af_lower_limit, self.af_upper_limit, self.af_germline_lower_limit, self.af_germline_upper_limit,
+                self.gnomad_limit, self.db1000g_limit, self.background_sd_limit, 0.0, 1.0, self.variant_type_list,
+                cns, self.cn_baf_tolerance, self.pmean_limit, self.nm_limit,
+            )
+        with open(out_path) as f:
+            lines = f.read().rstrip("\n").split("\n")
+        excluded = lines[lines.index("Germline excluded (CN-aware):\t2") + 1:]
+        self.assertEqual([line.split("\t")[-2:] for line in excluded], [["INDEL", ""], ["SNV", "0.7500"]])
 
     def test_tmb_additional_corrections(self):
         counts, _ = self._run_small_vcf(additional_tmb_corrections={
