@@ -17,8 +17,8 @@ def read_cns_segments(cns_path):
     Read a CNVkit purity/BAF-aware `.loh.cns` file (produced by `cnvkit call
     --purity <tc> --vcf <germline.vcf>`) into a per-chromosome sorted list of
     [start, end, baf]. `baf` is CNVkit's per-segment fitted B-allele-frequency
-    (folded to [0.5, 1.0], on the same raw AF scale as any individual
-    variant's AF - not further purity/ploidy-rescaled the way cn/cn1/cn2 are),
+    (not folded, so it can be below 0.5; on the same raw AF scale as any
+    individual variant's AF - not purity/ploidy-rescaled the way cn/cn1/cn2 are),
     or None when the segment had too few germline SNPs for CNVkit to fit one
     (routinely empty in a targeted panel, not a rare edge case).
 
@@ -81,6 +81,45 @@ def is_likely_germline(af, baf, af_germline_lower_limit, af_germline_upper_limit
     return abs(af - baf) <= baf_tolerance or abs(af - (1 - baf)) <= baf_tolerance
 
 
+# Germline modes for the AF-based germline check. cn_aware is the main TMB; the others are reported for
+# comparison: fixed_window uses only the fixed diploid window, no_germline_af_filter has no AF-based germline check.
+GERMLINE_MODES = ("cn_aware", "fixed_window", "no_germline_af_filter")
+GERMLINE_MODE_LABELS = {
+    "cn_aware": "",
+    "fixed_window": " (germline fixed window)",
+    "no_germline_af_filter": " (no germline AF filter)",
+}
+COUNT_NAMES = ("snvs", "incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
+COUNT_LABELS = {
+    "snvs": "",
+    "incl_synonymous": " incl. synonymous SNVs",
+    "incl_indels": " incl. INDELs",
+    "incl_synonymous_and_indels": " incl. synonymous SNVs and INDELs",
+}
+
+
+def correction_name(count_name, mode):
+    """
+    Name of the (nr_avg_germline, correction) pair for a count and germline mode, e.g. "incl_indels" for the
+    CN-aware mode and "incl_indels_fixed_window" or "snvs_no_germline_af_filter" for the others.
+    """
+    return count_name if mode == "cn_aware" else f"{count_name}_{mode}"
+
+
+def resolve_correction(default, override):
+    """
+    Combine a default (nr_avg_germline, correction) pair with an optional override pair, where None in the
+    override keeps the default value.
+    """
+    if override is None:
+        return default
+    nr_avg_germline, correction = override
+    return (
+        default[0] if nr_avg_germline is None else nr_avg_germline,
+        default[1] if correction is None else correction,
+    )
+
+
 def tmb(
     vcf, artifacts_filename, background_panel_filename, output_tmb, filter_genes_filename, filter_nr_observations,
     filter_regions, dp_limit, ad_limit, af_lower_limit, af_upper_limit, af_germline_lower_limit,
@@ -101,12 +140,15 @@ def tmb(
         name: (0.0, nssnv_tmb_correction)
         for name in ("incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
     }
-    for name, (nr_avg_germline, correction) in (additional_tmb_corrections or {}).items():
-        default_germline, default_correction = corrections[name]
-        corrections[name] = (
-            default_germline if nr_avg_germline is None else nr_avg_germline,
-            default_correction if correction is None else correction,
-        )
+    additional_tmb_corrections = additional_tmb_corrections or {}
+    for name in list(corrections):
+        corrections[name] = resolve_correction(corrections[name], additional_tmb_corrections.get(name))
+    # The counts with another germline mode default to the corrections of the same count with the CN-aware mode
+    corrections["snvs"] = (nr_avg_germline_snvs, nssnv_tmb_correction)
+    for mode in GERMLINE_MODES[1:]:
+        for count_name in COUNT_NAMES:
+            name = correction_name(count_name, mode)
+            corrections[name] = resolve_correction(corrections[count_name], additional_tmb_corrections.get(name))
 
     '''Problematic regions'''
     filter_regions_dict = {}
@@ -165,9 +207,10 @@ def tmb(
     '''Local copy-number/BAF, for CN-aware germline detection'''
     cns_dict = read_cns_segments(cns_filename)
 
-    nr_SNV_TMB = 0
-    nr_synonymous_SNV = 0
-    nr_INDEL = 0
+    nr_SNV_TMB = {mode: 0 for mode in GERMLINE_MODES}
+    nr_synonymous_SNV = {mode: 0 for mode in GERMLINE_MODES}
+    nr_INDEL = {mode: 0 for mode in GERMLINE_MODES}
+    germline_excluded = []
     header = True
     prev_pos = ""
     prev_chrom = ""
@@ -276,11 +319,17 @@ def tmb(
             # Gene name
             gene_name = VEP_INFO[vep_dict["SYMBOL"]]
 
-            # Local copy-number/BAF-aware germline check
+            # Germline check on AF per germline mode: local copy-number/BAF-aware, fixed diploid window, or none
             local_baf = lookup_local_baf(cns_dict, chrom, int(pos))
-            looks_germline = is_likely_germline(
-                AF, local_baf, af_germline_lower_limit, af_germline_upper_limit, cn_baf_tolerance
-            )
+            looks_germline = {
+                "cn_aware": is_likely_germline(
+                    AF, local_baf, af_germline_lower_limit, af_germline_upper_limit, cn_baf_tolerance
+                ),
+                "fixed_window": is_likely_germline(
+                    AF, None, af_germline_lower_limit, af_germline_upper_limit, cn_baf_tolerance
+                ),
+                "no_germline_af_filter": False,
+            }
 
             # Read-quality signature: mean read position and mean mismatches per read
             ok_pmean = PMEAN is None or PMEAN >= pmean_limit
@@ -288,7 +337,7 @@ def tmb(
 
             # TMB
             if (DP > dp_limit and VD > ad_limit and AF >= af_lower_limit and AF <= af_upper_limit and
-                    not looks_germline and ok_pmean and ok_nm and
+                    ok_pmean and ok_nm and
                     GnomAD <= gnomad_limit and db1000G <= db1000g_limit and
                     Observations < filter_nr_observations and INFO.find("Complex") == -1) and gene_name not in filter_gene_dict:
                 panel_median = 1000
@@ -317,44 +366,66 @@ def tmb(
                         if not filter_region:
                             variant = [line, panel_median, panel_sd, AF, pos_sd]
                             if ok_variant_type:
-                                nr_SNV_TMB += 1
+                                category, counter = "SNV", nr_SNV_TMB
+                            elif synonymous:
+                                category, counter = "synonymous SNV", nr_synonymous_SNV
+                            else:
+                                category, counter = "INDEL", nr_INDEL
+                            for mode in GERMLINE_MODES:
+                                if not looks_germline[mode]:
+                                    counter[mode] += 1
+                            if looks_germline["cn_aware"]:
+                                germline_excluded.append(variant + [category, local_baf])
+                            elif ok_variant_type:
                                 TMB_SNV.append(variant)
                             elif synonymous:
-                                nr_synonymous_SNV += 1
                                 synonymous_SNV.append(variant)
                             else:
-                                nr_INDEL += 1
                                 TMB_INDEL.append(variant)
 
     def corrected_tmb(nr_variants, nr_avg_germline, correction):
         return max((nr_variants - nr_avg_germline) * correction, 0)
 
-    output_tmb.write("TMB:\t" + str(corrected_tmb(nr_SNV_TMB, nr_avg_germline_snvs, nssnv_tmb_correction)) + "\n")
-    output_tmb.write("Number of variants:\t" + str(nr_SNV_TMB) + "\n")
-    additional = [
-        ("incl_synonymous", "incl. synonymous SNVs", nr_SNV_TMB + nr_synonymous_SNV),
-        ("incl_indels", "incl. INDELs", nr_SNV_TMB + nr_INDEL),
-        ("incl_synonymous_and_indels", "incl. synonymous SNVs and INDELs", nr_SNV_TMB + nr_synonymous_SNV + nr_INDEL),
-    ]
-    for name, label, nr_variants in additional:
-        output_tmb.write(f"TMB {label}:\t" + str(corrected_tmb(nr_variants, *corrections[name])) + "\n")
-        output_tmb.write(f"Number of variants {label}:\t" + str(nr_variants) + "\n")
+    for mode in GERMLINE_MODES:
+        suffix = GERMLINE_MODE_LABELS[mode]
+        nr_variants_per_count = {
+            "snvs": nr_SNV_TMB[mode],
+            "incl_synonymous": nr_SNV_TMB[mode] + nr_synonymous_SNV[mode],
+            "incl_indels": nr_SNV_TMB[mode] + nr_INDEL[mode],
+            "incl_synonymous_and_indels": nr_SNV_TMB[mode] + nr_synonymous_SNV[mode] + nr_INDEL[mode],
+        }
+        for count_name in COUNT_NAMES:
+            label = COUNT_LABELS[count_name] + suffix
+            nr_variants = nr_variants_per_count[count_name]
+            correction = corrections[correction_name(count_name, mode)]
+            output_tmb.write(f"TMB{label}:\t" + str(corrected_tmb(nr_variants, *correction)) + "\n")
+            output_tmb.write(f"Number of variants{label}:\t" + str(nr_variants) + "\n")
 
-    def write_variants(variants):
+    def write_variants(variants, extra_columns=None):
         for variant in variants:
             if background_panel_filename == "":
-                output_tmb.write(variant[0] + "\n")
+                out_line = variant[0]
             else:
-                output_tmb.write(
+                out_line = (
                     variant[0] + "\t" + "{:.4f}".format(variant[1]) + "\t" + "{:.4f}".format(variant[2]) + "\t" +
-                    "\t" + "{:.4f}".format(variant[3]) + "\t" + "{:.2f}".format(variant[4]) + "\n"
+                    "\t" + "{:.4f}".format(variant[3]) + "\t" + "{:.2f}".format(variant[4])
                 )
+            if extra_columns is not None:
+                out_line += "\t" + "\t".join(extra_columns(variant))
+            output_tmb.write(out_line + "\n")
 
     write_variants(TMB_SNV)
-    output_tmb.write("Synonymous SNVs:\t" + str(nr_synonymous_SNV) + "\n")
+    output_tmb.write("Synonymous SNVs:\t" + str(nr_synonymous_SNV["cn_aware"]) + "\n")
     write_variants(synonymous_SNV)
-    output_tmb.write("INDELs:\t" + str(nr_INDEL) + "\n")
+    output_tmb.write("INDELs:\t" + str(nr_INDEL["cn_aware"]) + "\n")
     write_variants(TMB_INDEL)
+    # Variants that pass every other filter but are left out by the CN-aware germline check, with the variant
+    # category and the BAF of the covering segment (empty if the segment has none)
+    output_tmb.write("Germline excluded (CN-aware):\t" + str(len(germline_excluded)) + "\n")
+    write_variants(
+        germline_excluded,
+        lambda variant: [variant[5], "" if variant[6] is None else "{:.4f}".format(variant[6])],
+    )
 
 
 if __name__ == "__main__":
@@ -388,7 +459,13 @@ if __name__ == "__main__":
         synonymous_variant_type_list=snakemake.params.get("synonymous_variant_type_list"),
         indel_variant_type_list=snakemake.params.get("indel_variant_type_list"),
         additional_tmb_corrections={
-            name: (snakemake.params.get(f"nr_avg_germline_{name}"), snakemake.params.get(f"tmb_correction_{name}"))
-            for name in ("incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
+            **{
+                name: (snakemake.params.get(f"nr_avg_germline_{name}"), snakemake.params.get(f"tmb_correction_{name}"))
+                for name in ("incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
+            },
+            **{
+                name: tuple(values)
+                for name, values in (snakemake.params.get("germline_comparison_corrections") or {}).items()
+            },
         },
     )
