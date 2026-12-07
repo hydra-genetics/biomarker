@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/hydra-genetics/biomarker/compare/v0.11.0...v0.12.0) (2026-12-07)
+
+
+### Features
+
+* report tmb_cnv_aware counts with fixed-window and no AF-based germline filtering for comparison ([73e8711](https://github.com/hydra-genetics/biomarker/commit/73e87116aaa73252f7e3dac2503f0b46e4a880fd))
+* report tmb_cnv_aware counts with fixed-window and no AF-based germline filtering for comparison ([84a6589](https://github.com/hydra-genetics/biomarker/commit/84a6589a89927df73dd439432f35c152b1c7a85f))
+
+
+### Bug Fixes
+
+* address tmb_cnv_aware review comments ([89497f6](https://github.com/hydra-genetics/biomarker/commit/89497f688d02ca5b82550ff0b184a4285d7dd050))
+
 ## [0.11.0](https://github.com/hydra-genetics/biomarker/compare/v0.10.0...v0.11.0) (2026-10-19)
 
 
