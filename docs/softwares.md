@@ -301,6 +301,8 @@ Copy-number/BAF-aware variant of `tmb`. Runs the same nsSNV-based TMB calculatio
 
 The TMB value counts nonsynonymous SNVs (`variant_type_list`). The output also gives a TMB and the number of variants for three alternative definitions: including synonymous SNVs (`synonymous_variant_type_list`), including protein-altering INDELs (`indel_variant_type_list`), and including both. Each has its own germline correction term and correction factor (`nr_avg_germline_incl_*` and `tmb_correction_incl_*`, default 0 and `nssnv_tmb_correction`), which should be calibrated per definition. The variants behind the extra counts are listed in the sections `Synonymous SNVs` and `INDELs`. INDELs use the INDEL rows of the artifact panel, SNVs its SNV rows.
 
+For comparison of germline handling, all four counts are also reported with two other germline modes, with otherwise identical filtering: `(germline fixed window)` uses only the fixed `af_germline_*_limit` window, ignoring the segment BAF, and `(no germline AF filter)` has no allele-frequency window for germline variants, so they are removed only by `gnomad_limit`, `db1000g_limit` and `af_upper_limit`. Their corrections are set in `germline_comparison_corrections` and default to those of the same count with the CN-aware mode. Variants that pass every other filter but are left out by the CN-aware germline check are listed in the section `Germline excluded (CN-aware)`, and those left out only by the fixed window in `Germline excluded (fixed window only)`, both with the variant category and the BAF of the covering segment as two extra columns.
+
 ### :snake: Rule
 
 #SNAKEMAKE_RULE_SOURCE__tmb__tmb_cnv_aware#

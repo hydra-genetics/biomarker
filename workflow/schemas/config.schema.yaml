@@ -361,6 +361,30 @@ properties:
         items:
           type: string
           description: BED file with chromosomal regions that are used to filter out potential artifact variants
+      germline_comparison_corrections:
+        type: object
+        description: >
+          Corrections for the TMB counts reported with the other germline modes, keyed by count and mode
+          ("snvs", "incl_synonymous", "incl_indels" or "incl_synonymous_and_indels", followed by
+          "_fixed_window" or "_no_germline_af_filter", e.g. "snvs_no_germline_af_filter"). Each value is
+          [nr_avg_germline, tmb_correction]; a null element, or a missing key, uses the correction of the same
+          count with the CN-aware germline mode (e.g. [null, 0.9] only sets the correction factor).
+        propertyNames:
+          enum:
+            - snvs_fixed_window
+            - incl_synonymous_fixed_window
+            - incl_indels_fixed_window
+            - incl_synonymous_and_indels_fixed_window
+            - snvs_no_germline_af_filter
+            - incl_synonymous_no_germline_af_filter
+            - incl_indels_no_germline_af_filter
+            - incl_synonymous_and_indels_no_germline_af_filter
+        additionalProperties:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: ["number", "null"]
       gnomad_limit:
         type: number
         description: filter all variants with found in GnomAD witn MAF > gnomad_limit
