@@ -145,6 +145,8 @@ class TestUnitUtils(unittest.TestCase):
             (900, "C", "CA", "frameshift_variant", 0.2, "CALLERS=vardict"),  # one caller: not counted
             # In the segment with baf 0.75: germline-like for the CN-aware mode only
             (1100, "C", "T", "missense_variant", 0.25, both_callers),
+            # In the segment with baf 0.75: germline-like for the fixed window only
+            (1200, "C", "T", "missense_variant", 0.5, both_callers),
         ]
         vcf = os.path.join(self.tempdir, "small.vcf.gz")
         with gzip.open(vcf, "wt") as f:
@@ -177,7 +179,9 @@ class TestUnitUtils(unittest.TestCase):
         sections = {}
         current = "Number of variants:"
         for line in lines:
-            if line.startswith(("Synonymous SNVs:", "INDELs:", "Germline excluded (CN-aware):")):
+            if line.startswith((
+                "Synonymous SNVs:", "INDELs:", "Germline excluded (CN-aware):", "Germline excluded (fixed window only):"
+            )):
                 current = line.split("\t")[0]
             elif line.startswith("chr"):
                 sections.setdefault(current, []).append(int(line.split("\t")[1]))
@@ -186,46 +190,70 @@ class TestUnitUtils(unittest.TestCase):
     def test_tmb_additional_counts(self):
         counts, sections = self._run_small_vcf()
         # The TMB itself still counts nonsynonymous SNVs only
-        self.assertEqual(counts["TMB:"], "1.0")
-        self.assertEqual(counts["Number of variants:"], "1")
-        self.assertEqual(counts["Number of variants incl. synonymous SNVs:"], "3")
-        self.assertEqual(counts["Number of variants incl. INDELs:"], "2")
-        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs:"], "4")
+        self.assertEqual(counts["TMB:"], "2.0")
+        self.assertEqual(counts["Number of variants:"], "2")
+        self.assertEqual(counts["Number of variants incl. synonymous SNVs:"], "4")
+        self.assertEqual(counts["Number of variants incl. INDELs:"], "3")
+        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs:"], "5")
         self.assertEqual(counts["Synonymous SNVs:"], "2")
         self.assertEqual(counts["INDELs:"], "1")
-        self.assertEqual(sections["Number of variants:"], [100])
+        self.assertEqual(sections["Number of variants:"], [100, 1200])
         self.assertEqual(sections["Synonymous SNVs:"], [200, 300])
         self.assertEqual(sections["INDELs:"], [400])
         # Default corrections: no germline offset, same factor as the nonsynonymous SNV TMB (1.0 here)
-        self.assertEqual(counts["TMB incl. synonymous SNVs:"], "3.0")
-        self.assertEqual(counts["TMB incl. INDELs:"], "2.0")
-        self.assertEqual(counts["TMB incl. synonymous SNVs and INDELs:"], "4.0")
+        self.assertEqual(counts["TMB incl. synonymous SNVs:"], "4.0")
+        self.assertEqual(counts["TMB incl. INDELs:"], "3.0")
+        self.assertEqual(counts["TMB incl. synonymous SNVs and INDELs:"], "5.0")
 
     def test_tmb_germline_modes(self):
         counts, sections = self._run_small_vcf()
-        # Fixed window: the AF 0.25 SNV in the baf 0.75 segment is counted, the AF 0.5 INDEL is not
+        # Fixed window: the AF 0.25 SNV in the baf 0.75 segment is counted, the AF 0.5 SNV there and the AF 0.5
+        # INDEL are not
         self.assertEqual(counts["Number of variants (germline fixed window):"], "2")
         self.assertEqual(counts["Number of variants incl. INDELs (germline fixed window):"], "3")
         self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs (germline fixed window):"], "5")
-        # No germline AF filter: both are counted
-        self.assertEqual(counts["Number of variants (no germline AF filter):"], "2")
-        self.assertEqual(counts["Number of variants incl. INDELs (no germline AF filter):"], "4")
-        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs (no germline AF filter):"], "6")
+        # No germline AF filter: all are counted
+        self.assertEqual(counts["Number of variants (no germline AF filter):"], "3")
+        self.assertEqual(counts["Number of variants incl. INDELs (no germline AF filter):"], "5")
+        self.assertEqual(counts["Number of variants incl. synonymous SNVs and INDELs (no germline AF filter):"], "7")
         # Corrections default to those of the CN-aware counts (0 and 1.0 for SNVs here, 0 and 1.0 for the others)
         self.assertEqual(counts["TMB (germline fixed window):"], "2.0")
-        self.assertEqual(counts["TMB incl. INDELs (no germline AF filter):"], "4.0")
+        self.assertEqual(counts["TMB incl. INDELs (no germline AF filter):"], "5.0")
         # Variants left out only by the CN-aware germline check are listed with category and segment baf
         self.assertEqual(counts["Germline excluded (CN-aware):"], "2")
         self.assertEqual(sections["Germline excluded (CN-aware):"], [800, 1100])
+        # ... and those left out only by the fixed window
+        self.assertEqual(counts["Germline excluded (fixed window only):"], "1")
+        self.assertEqual(sections["Germline excluded (fixed window only):"], [1200])
 
     def test_tmb_germline_mode_corrections(self):
         counts, _ = self._run_small_vcf(additional_tmb_corrections={
             "snvs_no_germline_af_filter": (1.0, 2.0),
             "incl_indels_fixed_window": (None, 0.5),  # germline offset falls back to the CN-aware count's
         })
-        self.assertEqual(counts["TMB (no germline AF filter):"], "2.0")
+        self.assertEqual(counts["TMB (no germline AF filter):"], "4.0")
         self.assertEqual(counts["TMB incl. INDELs (germline fixed window):"], "1.5")
-        self.assertEqual(counts["TMB:"], "1.0")
+        self.assertEqual(counts["TMB:"], "2.0")
+
+    def test_germline_comparison_corrections_keys(self):
+        from tmb_cnv_aware import germline_comparison_corrections
+
+        self.assertEqual(
+            germline_comparison_corrections({"incl_indels_fixed_window": [None, 0.5]}),
+            {"incl_indels_fixed_window": (None, 0.5)},
+        )
+        self.assertEqual(germline_comparison_corrections(None), {})
+        # Unsuffixed keys would override the CN-aware corrections
+        with self.assertRaises(ValueError):
+            germline_comparison_corrections({"incl_indels": [1.0, 0.5]})
+        with self.assertRaises(ValueError):
+            germline_comparison_corrections({"snvs": [1.0, 0.5]})
+
+    def test_tmb_unknown_correction_name(self):
+        with self.assertRaises(ValueError):
+            self._run_small_vcf(additional_tmb_corrections={"snv_fixed_window": (1.0, 0.5)})
+        with self.assertRaises(ValueError):
+            self._run_small_vcf(additional_tmb_corrections={"snvs": (1.0, 0.5)})
 
     def test_germline_excluded_columns(self):
         from tmb_cnv_aware import tmb
@@ -241,8 +269,11 @@ class TestUnitUtils(unittest.TestCase):
             )
         with open(out_path) as f:
             lines = f.read().rstrip("\n").split("\n")
-        excluded = lines[lines.index("Germline excluded (CN-aware):\t2") + 1:]
+        start = lines.index("Germline excluded (CN-aware):\t2")
+        end = lines.index("Germline excluded (fixed window only):\t1")
+        excluded = lines[start + 1:end]
         self.assertEqual([line.split("\t")[-2:] for line in excluded], [["INDEL", ""], ["SNV", "0.7500"]])
+        self.assertEqual([line.split("\t")[-2:] for line in lines[end + 1:]], [["SNV", "0.7500"]])
 
     def test_tmb_additional_corrections(self):
         counts, _ = self._run_small_vcf(additional_tmb_corrections={
@@ -250,9 +281,9 @@ class TestUnitUtils(unittest.TestCase):
             "incl_indels": (None, 2.0),  # germline offset falls back to 0
             "incl_synonymous_and_indels": (10.0, None),  # negative result is reported as 0
         })
-        self.assertEqual(counts["TMB:"], "1.0")
-        self.assertEqual(counts["TMB incl. synonymous SNVs:"], "1.0")
-        self.assertEqual(counts["TMB incl. INDELs:"], "4.0")
+        self.assertEqual(counts["TMB:"], "2.0")
+        self.assertEqual(counts["TMB incl. synonymous SNVs:"], "1.5")
+        self.assertEqual(counts["TMB incl. INDELs:"], "6.0")
         self.assertEqual(counts["TMB incl. synonymous SNVs and INDELs:"], "0")
 
     def test_tmb_indel_artifacts(self):
@@ -263,7 +294,7 @@ class TestUnitUtils(unittest.TestCase):
             f.write("chr1\t400\tINDEL\t5\t0.1\t0.01\n")
             f.write("chr1\t200\tSNV\t5\t0.1\t0.01\n")
         counts, sections = self._run_small_vcf(artifacts=artifacts, filter_nr_observations=3)
-        self.assertEqual(counts["Number of variants:"], "1")
+        self.assertEqual(counts["Number of variants:"], "2")
         self.assertEqual(sections["Synonymous SNVs:"], [300])
         self.assertEqual(counts["INDELs:"], "0")
 

@@ -82,7 +82,8 @@ def is_likely_germline(af, baf, af_germline_lower_limit, af_germline_upper_limit
 
 
 # Germline modes for the AF-based germline check. cn_aware is the main TMB; the others are reported for
-# comparison: fixed_window uses only the fixed diploid window, no_germline_af_filter has no AF-based germline check.
+# comparison: fixed_window uses only the fixed diploid window, no_germline_af_filter has no germline AF window
+# (af_lower_limit and af_upper_limit still apply in every mode).
 GERMLINE_MODES = ("cn_aware", "fixed_window", "no_germline_af_filter")
 GERMLINE_MODE_LABELS = {
     "cn_aware": "",
@@ -104,6 +105,23 @@ def correction_name(count_name, mode):
     CN-aware mode and "incl_indels_fixed_window" or "snvs_no_germline_af_filter" for the others.
     """
     return count_name if mode == "cn_aware" else f"{count_name}_{mode}"
+
+
+def germline_comparison_corrections(corrections):
+    """
+    Check the corrections for the counts with the comparison germline modes and return them as
+    {name: (nr_avg_germline, correction)}. Only mode-suffixed names are accepted, so that these settings cannot
+    override the corrections of the CN-aware counts.
+    """
+    valid_names = {correction_name(count_name, mode) for mode in GERMLINE_MODES[1:] for count_name in COUNT_NAMES}
+    corrections = corrections or {}
+    invalid_names = sorted(set(corrections) - valid_names)
+    if invalid_names:
+        raise ValueError(
+            f"Unknown germline_comparison_corrections keys: {', '.join(invalid_names)}. "
+            f"Valid keys: {', '.join(sorted(valid_names))}"
+        )
+    return {name: tuple(values) for name, values in corrections.items()}
 
 
 def resolve_correction(default, override):
@@ -141,6 +159,12 @@ def tmb(
         for name in ("incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
     }
     additional_tmb_corrections = additional_tmb_corrections or {}
+    valid_names = set(corrections) | {
+        correction_name(count_name, mode) for mode in GERMLINE_MODES[1:] for count_name in COUNT_NAMES
+    }
+    invalid_names = sorted(set(additional_tmb_corrections) - valid_names)
+    if invalid_names:
+        raise ValueError(f"Unknown TMB correction names: {', '.join(invalid_names)}")
     for name in list(corrections):
         corrections[name] = resolve_correction(corrections[name], additional_tmb_corrections.get(name))
     # The counts with another germline mode default to the corrections of the same count with the CN-aware mode
@@ -211,6 +235,7 @@ def tmb(
     nr_synonymous_SNV = {mode: 0 for mode in GERMLINE_MODES}
     nr_INDEL = {mode: 0 for mode in GERMLINE_MODES}
     germline_excluded = []
+    germline_excluded_fixed_window_only = []
     header = True
     prev_pos = ""
     prev_chrom = ""
@@ -355,7 +380,6 @@ def tmb(
                         vt in synonymous_variant_type_list for vt in Variant_type
                     )
                     ok_indel = is_indel and any(vt in indel_variant_type_list for vt in Variant_type)
-                    print(Variant_type, ok_variant_type, variant_type_list)
                     if ok_variant_type or synonymous or ok_indel:
                         filter_region = False
                         if chrom in filter_regions_dict:
@@ -374,6 +398,8 @@ def tmb(
                             for mode in GERMLINE_MODES:
                                 if not looks_germline[mode]:
                                     counter[mode] += 1
+                            if looks_germline["fixed_window"] and not looks_germline["cn_aware"]:
+                                germline_excluded_fixed_window_only.append(variant + [category, local_baf])
                             if looks_germline["cn_aware"]:
                                 germline_excluded.append(variant + [category, local_baf])
                             elif ok_variant_type:
@@ -419,18 +445,21 @@ def tmb(
     write_variants(synonymous_SNV)
     output_tmb.write("INDELs:\t" + str(nr_INDEL["cn_aware"]) + "\n")
     write_variants(TMB_INDEL)
-    # Variants that pass every other filter but are left out by the CN-aware germline check, with the variant
-    # category and the BAF of the covering segment (empty if the segment has none)
+
+    # Variants that pass every other filter but are left out by the CN-aware germline check, and those left out
+    # only by the fixed window, with the variant category and the BAF of the covering segment (empty if none)
+    def category_and_baf(variant):
+        return [variant[5], "" if variant[6] is None else "{:.4f}".format(variant[6])]
+
     output_tmb.write("Germline excluded (CN-aware):\t" + str(len(germline_excluded)) + "\n")
-    write_variants(
-        germline_excluded,
-        lambda variant: [variant[5], "" if variant[6] is None else "{:.4f}".format(variant[6])],
+    write_variants(germline_excluded, category_and_baf)
+    output_tmb.write(
+        "Germline excluded (fixed window only):\t" + str(len(germline_excluded_fixed_window_only)) + "\n"
     )
+    write_variants(germline_excluded_fixed_window_only, category_and_baf)
 
 
 if __name__ == "__main__":
-    log = snakemake.log_fmt_shell(stdout=False, stderr=True)
-
     tmb(
         snakemake.input.vcf,
         snakemake.params.artifacts,
@@ -463,9 +492,6 @@ if __name__ == "__main__":
                 name: (snakemake.params.get(f"nr_avg_germline_{name}"), snakemake.params.get(f"tmb_correction_{name}"))
                 for name in ("incl_synonymous", "incl_indels", "incl_synonymous_and_indels")
             },
-            **{
-                name: tuple(values)
-                for name, values in (snakemake.params.get("germline_comparison_corrections") or {}).items()
-            },
+            **germline_comparison_corrections(snakemake.params.get("germline_comparison_corrections")),
         },
     )
