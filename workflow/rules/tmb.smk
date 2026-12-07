@@ -66,6 +66,7 @@ rule tmb_cnv_aware:
         filter_genes=config.get("tmb_cnv_aware", {}).get("filter_genes", ""),
         filter_nr_observations=config.get("tmb_cnv_aware", {}).get("filter_nr_observations", 1),
         filter_regions=config.get("tmb_cnv_aware", {}).get("filter_regions", []),
+        germline_comparison_corrections=config.get("tmb_cnv_aware", {}).get("germline_comparison_corrections", {}),
         gnomad_limit=config.get("tmb_cnv_aware", {}).get("gnomad_limit", 0.0001),
         nm_limit=config.get("tmb_cnv_aware", {}).get("nm_limit", 4),
         indel_variant_type_list=config.get("tmb_cnv_aware", {}).get(
