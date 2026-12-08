@@ -14,6 +14,7 @@ rule bcprs:
     params:
         no_proxy_dedup=config.get("bcprs", {}).get("no_proxy_dedup", False),
         r_compat=config.get("bcprs", {}).get("r_compat", False),
+        assume_hom_ref=config.get("bcprs", {}).get("assume_hom_ref", False),
     log:
         "biomarker/bcprs/{sample}_{type}.log",
     benchmark:

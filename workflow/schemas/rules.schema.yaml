@@ -13,8 +13,8 @@ properties:
           vcf:
             type: string
             description: >
-              gVCF for one subject, already subset to the score file positions (the extraction
-              is not part of this rule)
+              gVCF for one subject (or a plain VCF with assume_hom_ref), already subset to the score
+              file positions (the extraction is not part of this rule)
           score_file:
             type: string
             description: PRS score file, a 9-column CSV with one row per marker

@@ -16,7 +16,7 @@ class TestUnitUtils(unittest.TestCase):
         1:100        heterozygous SNP                       1 x  0.5
         1:200        phased homozygous SNP                  2 x -0.2
         1:250        inside a hom-ref gVCF block            0 x  0.7 (called, not missing)
-        1:300        absent from the gVCF                   NA
+        1:300        absent from the gVCF                   NA (0 x  0.3 with assume_hom_ref)
         1:400        no-call '.|1' inside a hom-ref block   NA (2 x 0.9 with r_compat)
         2:500        indel, CAA/CAAA in the gVCF vs C/CA    1 x  1.0
         3:100+3:200  multi-allelic pair, both 1/1           capped at 2 x 1.0, one row kept
@@ -107,6 +107,50 @@ class TestUnitUtils(unittest.TestCase):
         self.assertEqual(detailed["rs9"]["Number_of_effect_alleles"], "NA")
         self.assertEqual(detailed["rs10"]["Number_of_effect_alleles"], "2")
 
+    def test_assume_hom_ref_gvcf(self):
+        # Only the marker absent from the gVCF (rs4) becomes a reference call; the no-call rs5 stays NA,
+        # leaving 0.9 x 2 of range and 2 x 0.1 x 0.9 of expected score
+        total, detailed = self._run(assume_hom_ref=True)
+        self._assert_total(
+            total,
+            {
+                "SumPRS": 7.1,
+                "CountNA": 1,
+                "MaxNeg": 7.1,
+                "MaxPos": 8.9,
+                "MaxRange": 1.8,
+                "ExpectedScore": 7.28,
+                "DiffSumVsExpected": -0.18,
+            },
+        )
+        self.assertEqual(detailed["rs4"]["Number_of_effect_alleles"], "0")
+        self.assertEqual(detailed["rs4"]["VCF_Ref"], "R")
+        self.assertEqual(detailed["rs5"]["Number_of_effect_alleles"], "NA")
+
+    def test_plain_vcf(self):
+        # Without gVCF blocks, the reference positions rs3 and rs4 are missing by default ...
+        vcf = ".tests/unit/bcprs_HD832.HES45_T.vcf"
+        total, detailed = self._run(vcf=vcf)
+        self._assert_total(total, {"SumPRS": 7.1, "CountNA": 3})
+        self.assertEqual(detailed["rs3"]["Number_of_effect_alleles"], "NA")
+        # ... and reference calls with assume_hom_ref, which gives the same result as the gVCF
+        total, detailed = self._run(vcf=vcf, assume_hom_ref=True)
+        self._assert_total(total, {"SumPRS": 7.1, "CountNA": 1})
+        self.assertEqual(detailed["rs3"]["Number_of_effect_alleles"], "0")
+        self.assertEqual(detailed["rs4"]["Number_of_effect_alleles"], "0")
+        self.assertEqual(detailed["rs5"]["Number_of_effect_alleles"], "NA")
+        # The proxy is now a reference call, but the pair still takes the replaced site's 2
+        self.assertEqual(detailed["rs9"]["Number_of_effect_alleles"], "2")
+
+    def test_assume_hom_ref_keeps_no_calls_with_r_compat(self):
+        # r_compat drops './.' and lets blocks override it; an assumed reference call must not
+        vcf = os.path.join(self.tempdir, "no_call.vcf")
+        with open(".tests/unit/bcprs_HD832.HES45_T.vcf") as plain, open(vcf, "w") as handle:
+            handle.write(plain.read().replace(".|1:5:30", "./.:5:30"))
+        total, detailed = self._run(vcf=vcf, r_compat=True, assume_hom_ref=True)
+        self.assertEqual(detailed["rs5"]["Number_of_effect_alleles"], "NA")
+        self._assert_total(total, {"SumPRS": 7.1, "CountNA": 1})
+
     def test_incomplete_genotypes(self):
         from bcprs import is_incomplete_genotype
 
@@ -124,7 +168,7 @@ class TestUnitUtils(unittest.TestCase):
         snakemake = SimpleNamespace(
             input=SimpleNamespace(score_file=self.score_file, vcf=self.vcf),
             output=SimpleNamespace(detailed=self.detailed, total=self.total),
-            params=SimpleNamespace(no_proxy_dedup=False, r_compat=True),
+            params=SimpleNamespace(no_proxy_dedup=False, r_compat=True, assume_hom_ref=False),
             log=[log],
         )
         stdout, stderr = sys.stdout, sys.stderr

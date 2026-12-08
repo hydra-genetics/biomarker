@@ -22,11 +22,22 @@ blocks of reference calls that overlap score file positions and must not be
 interpreted as missing values. gVCF blocks are searched for overlaps with the
 score file.
 
+A plain (non-g) VCF can be used instead with assume_hom_ref. A VCF has no
+reference blocks, so every reference position is simply absent from it, and
+without the setting it would be counted as missing data. With it, every score
+position that has no record at all -- and is not covered by a gVCF block -- is
+read as a homozygous reference call. Explicit no-calls ("./.", ".|1", ...)
+remain missing. The price is that a position absent because it was never
+covered can no longer be told from a reference call: it is no longer counted
+in CountNA, and the sensitivity analysis cannot see it. Use it only for VCFs
+where absence really means reference; the number of assumed calls is logged.
+
 
 Run by the Snakemake rule bcprs (script: directive), which names every file.
 
 Input files (input.vcf, input.score_file):
-1. G-zipped gVCF file with extracted SNPs/variants (see NOTE on gzip below)
+1. G-zipped gVCF file with extracted SNPs/variants (see NOTE on gzip below),
+   or a VCF with assume_hom_ref
 2. Polygenic risk score info file = score file
 
 The marker range file (snps_ranges.tdf.<build>) is NOT an input here. It belongs
@@ -59,6 +70,9 @@ Settings (params, from the bcprs entry in config.yaml):
                     their weights. Default False.
    r_compat       - reproduce prs.Daniel.R byte for byte (see 3 and 4 below).
                     Default False.
+   assume_hom_ref - read every score position absent from the VCF as a
+                    homozygous reference call, for plain (non-g) VCFs. See
+                    above. Not part of prs.Daniel.R. Default False.
 
 All messages, including the reason for a failure, are written to the rule's log.
 
@@ -502,6 +516,53 @@ def expand_gvcf_blocks(
     return expanded
 
 
+# Read positions absent from a plain VCF as reference calls ------------------
+
+
+def fill_absent_as_hom_ref(
+    vcf_rows: List[Row], score_rows: List[Row], no_call: Optional[set] = None
+) -> List[Row]:
+    """Add a homozygous reference call for every score position without a record.
+
+    Meant for plain VCFs, which leave reference positions out instead of
+    covering them with blocks. Runs after expand_gvcf_blocks, so on a gVCF only
+    positions that neither a record nor a block covers are filled. Positions in
+    no_call -- explicit no-calls -- stay missing.
+    """
+    no_call = no_call or set()
+    present = {row["ChrPos"] for row in vcf_rows}
+
+    filled = list(vcf_rows)
+    added = 0
+    for score_row in score_rows:
+        chrpos = score_row["ChrPos"]
+        if chrpos in present or chrpos in no_call:
+            continue
+        if score_row["Chr"] is None or score_row["Pos"] is None:
+            continue
+        present.add(chrpos)
+        # Same description as a block-derived reference call: "R" because the
+        # reference base is not known from the VCF.
+        filled.append(
+            {
+                "CHROM": score_row["Chr"],
+                "POS": score_row["Pos"],
+                "ID": "%s : %s :R:NA" % (_r_chr(score_row["Chr"]), _r_chr(score_row["Pos"])),
+                "REF": "R",
+                "ALT": "<NON_REF>",
+                "END": score_row["Pos"],
+                "Genotype": "0/0",
+                "BlockLength": 0,
+                "ChrPos": chrpos,
+            }
+        )
+        added += 1
+
+    log("WARNING: assumed homozygous reference at %d score position(s) absent "
+        "from the VCF; these are not counted as missing." % added)
+    return filled
+
+
 # Convert number genotypes into allele name genotypes ------------------------
 
 
@@ -858,21 +919,27 @@ def bcprs(
     total: str,
     no_proxy_dedup: bool = False,
     r_compat: bool = False,
+    assume_hom_ref: bool = False,
 ) -> None:
     log("Start of bcprs")
     score_rows = read_score_file(score_file)
 
     log("VCF file: %s" % vcf_file)
     vcf_rows, no_call = read_vcf(vcf_file, r_compat)
+    # Explicit no-calls never become assumed reference calls, not even with
+    # r_compat: prs.Daniel.R has no assume_hom_ref to be compatible with.
+    hom_ref_excluded = no_call
     if r_compat:
         # prs.Daniel.R lets a block override a dropped call; keep that here.
         no_call = set()
-    if not vcf_rows:
+    if not vcf_rows and not assume_hom_ref:
         # Legitimate, if extreme: every marker is simply missing data.
         log("WARNING: no usable genotypes -- every marker will be reported as "
             "missing.")
 
     vcf_rows = expand_gvcf_blocks(vcf_rows, score_rows, no_call)
+    if assume_hom_ref:
+        vcf_rows = fill_absent_as_hom_ref(vcf_rows, score_rows, hom_ref_excluded)
     add_letter_genotypes(vcf_rows)
     left, right = build_sides(vcf_rows, r_compat)
 
@@ -902,4 +969,5 @@ if __name__ == "__main__":
         snakemake.output.total,
         snakemake.params.no_proxy_dedup,
         snakemake.params.r_compat,
+        snakemake.params.assume_hom_ref,
     )

@@ -34,6 +34,12 @@ properties:
     type: object
     description: parameters for bcprs
     properties:
+      assume_hom_ref:
+        type: boolean
+        description: >
+          read every score position absent from the input as a homozygous reference call, so that a plain
+          (non-g) VCF can be used; explicit no-calls stay missing, and positions absent for lack of coverage
+          are no longer counted in CountNA (default false, input is a gVCF)
       benchmark_repeats:
         type: integer
         description: set number of times benchmark should be repeated

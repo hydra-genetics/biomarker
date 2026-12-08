@@ -8,6 +8,11 @@ multi-allelic sites and proxies are collapsed so that no weight is counted twice
 used in a sensitivity analysis (lowest/highest possible score and expected score). The VCF is expected to already be
 subset to the score file positions; that extraction is not part of this rule.
 
+A plain (non-g) VCF can be used by setting `assume_hom_ref: true` and pointing the rule input at the VCF from the
+importing pipeline. Every score position absent from the VCF is then read as a homozygous reference call, while
+explicit no-calls stay missing. Positions absent for lack of coverage are then no longer counted as missing, so use
+it only when absence really means reference.
+
 ### :snake: Rule
 
 #SNAKEMAKE_RULE_SOURCE__bcprs__bcprs#
